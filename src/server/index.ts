@@ -32,6 +32,7 @@ import { buildMonthlyChecklist, individualRevenueExpenseCheckKey } from "./month
 import { createPayslipPdf } from "./pdf.js";
 import { calculateBonus, calculatePayroll } from "./payroll.js";
 import { buildPersonalProfit, resolveInvoicePerson, type ProfitEntry } from "./personalProfit.js";
+import { statementRange, statementCsv } from "./statementExport.js";
 import {
   isPayrollLockedPeriod,
   normalizePayrollPeriodSettings,
@@ -2925,6 +2926,48 @@ api.get("/payrolls/latest-template", async (c) => {
   return c.json(payroll);
 });
 
+api.get("/payrolls/csv-range", async (c) => {
+  const bonusOnly = c.req.query("kind") === "bonus";
+  const includeBonus = bonusOnly || c.req.query("includeBonus") === "true";
+  if (!bonusOnly) {
+    const denied = await requireMenu(c, "PAYSLIP", "view");
+    if (denied) return denied;
+    if (!(await menuPermission(c, "PAYSLIP")).canViewAll) return c.json({ message: "権限がありません" }, 403);
+  }
+  if (includeBonus) {
+    const denied = await requireMenu(c, "BONUS_SLIP", "view");
+    if (denied) return denied;
+    if (!(await menuPermission(c, "BONUS_SLIP")).canViewAll) return c.json({ message: "権限がありません" }, 403);
+  }
+  let range: ReturnType<typeof statementRange>;
+  try {
+    range = statementRange(c.req.query());
+  } catch (error) {
+    return c.json({ message: error instanceof Error ? error.message : "出力期間を確認してください" }, 400);
+  }
+  const [payrolls, bonuses] = await Promise.all([
+    bonusOnly ? Promise.resolve([]) : prisma.payroll.findMany({
+      where: range.where,
+      include: { employee: true },
+      orderBy: [{ period: "asc" }, { employee: { employeeNo: "asc" } }]
+    }),
+    includeBonus ? prisma.bonus.findMany({
+      where: range.where,
+      include: { employee: true },
+      orderBy: [{ period: "asc" }, { employee: { employeeNo: "asc" } }]
+    }) : Promise.resolve([])
+  ]);
+  if (!payrolls.length && !bonuses.length) return c.json({ message: "指定範囲の保存済みデータがありません" }, 404);
+  const prefix = bonusOnly ? "賞与" : includeBonus ? "給与賞与" : "給与";
+  const fileName = `${prefix}_${periodForFile(range.startPeriod)}_${periodForFile(range.endPeriod)}.csv`;
+  return new Response(statementCsv({ payrolls, bonuses, includeBonus, bonusOnly }), {
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": attachmentDisposition(fileName, `statements-${range.startPeriod}-${range.endPeriod}.csv`)
+    }
+  });
+});
+
 api.get("/payrolls/pdf-range", async (c) => {
   try {
     const startPeriod = c.req.query("startPeriod") || "";
@@ -2939,38 +2982,21 @@ api.get("/payrolls/pdf-range", async (c) => {
       return c.json({ message: "権限がありません" }, 403);
     }
 
-    if (!isPeriod(startPeriod) || !isPeriod(endPeriod)) {
-      return c.json({ message: "開始月と終了月をYYYY-MM形式で指定してください" }, 400);
+    let range: ReturnType<typeof statementRange>;
+    try {
+      range = statementRange({ startPeriod, endPeriod, employeeId, q });
+    } catch (error) {
+      return c.json({ message: error instanceof Error ? error.message : "出力期間を確認してください" }, 400);
     }
-    if (startPeriod > endPeriod) {
-      return c.json({ message: "開始月は終了月以前を指定してください" }, 400);
-    }
-
-    const employeeFilter = q ? {
-      OR: [
-        { name: { contains: q, mode: "insensitive" as const } },
-        { employeeNo: { contains: q, mode: "insensitive" as const } }
-      ]
-    } : undefined;
 
     const payrolls = await prisma.payroll.findMany({
-      where: {
-        isDeleted: false,
-        period: { gte: startPeriod, lte: endPeriod },
-        employeeId: employeeId || undefined,
-        employee: employeeFilter
-      },
+      where: range.where,
       include: { employee: true },
       orderBy: [{ period: "asc" }, { employee: { employeeNo: "asc" } }]
     });
 
     const bonuses = includeBonus ? await prisma.bonus.findMany({
-      where: {
-        isDeleted: false,
-        period: { gte: startPeriod, lte: endPeriod },
-        employeeId: employeeId || undefined,
-        employee: employeeFilter
-      },
+      where: range.where,
       include: { employee: true },
       orderBy: [{ period: "asc" }, { employee: { employeeNo: "asc" } }]
     }) : [];

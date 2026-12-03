@@ -1613,66 +1613,46 @@ async function downloadPayslipPdfRange() {
     : `${prefix}PDFをZIPで一括ダウンロードしました`);
 }
 
+async function downloadStatementCsv(bonusOnly: boolean) {
+  const startPeriod = pdfRangeStart.value;
+  const endPeriod = pdfRangeEnd.value;
+  if (startPeriod > endPeriod) {
+    showErrorMessage("開始月は終了月以前を指定してください");
+    return;
+  }
+  const includeBonus = bonusOnly || pdfIncludeBonus.value;
+  const params = new URLSearchParams({ startPeriod, endPeriod });
+  if (bonusOnly) params.set("kind", "bonus");
+  if (includeBonus) params.set("includeBonus", "true");
+  if (query.value.trim()) params.set("q", query.value.trim());
+  try {
+    const response = await fetch(`/api/payrolls/csv-range?${params.toString()}`, { credentials: "include" });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({ message: "CSV出力に失敗しました" }));
+      throw new Error(error.message || "CSV出力に失敗しました");
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const prefix = bonusOnly ? "賞与" : includeBonus ? "給与賞与" : "給与";
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${prefix}_${periodForFile(startPeriod)}_${periodForFile(endPeriod)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showSuccess(`${prefix}CSVをダウンロードしました`);
+  } catch (error) {
+    showErrorMessage(error instanceof Error ? error.message : "CSV出力に失敗しました");
+  }
+}
+
 function exportCsv() {
-  const header = ["支給月", "社員番号", "氏名", "給与区分", "扶養人数", "社会保険加入", "社会保険適用金額", "課税対象額", "所得税", "健康・介護保険", "厚生年金保険", "子ども・子育て支援金", "社会保険合計", "雇用保険適用", "雇用保険", "住民税", "寮使用料", "固定残業手当", "残業1時間単価", "総支給額", "控除合計", "差引支給額", "メール送信日時"];
-  const rows = payrolls.value.map((payroll) => [
-    payroll.period,
-    payroll.employee.employeeNo,
-    payroll.employee.name,
-    payroll.employee.payType === "MONTHLY" ? "月給" : "時給",
-    payroll.dependentCount,
-    payroll.socialInsuranceEnrolled ? "加入" : "未加入",
-    payroll.socialInsuranceBaseAmount || "",
-    payroll.taxableIncome || "",
-    payroll.incomeTax,
-    payroll.healthInsurance,
-    payroll.pensionInsurance,
-    payroll.childCareSupport,
-    payroll.socialInsurance,
-    payroll.employmentInsuranceEnrolled ? "適用" : "対象外",
-    payroll.employmentInsurance,
-    payroll.residentTax,
-    payroll.dormitoryFee,
-    payroll.fixedOvertimeAllowance,
-    payroll.overtimeHourlyAmount,
-    payroll.grossPay,
-    payroll.totalDeduction,
-    payroll.netPay,
-    payroll.emailedAt || ""
-  ]);
-  const csv = "\ufeff" + [header, ...rows].map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(",")).join("\n");
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  link.download = `payroll-${period.value}.csv`;
-  link.click();
-  URL.revokeObjectURL(link.href);
+  return downloadStatementCsv(false);
 }
 
 function exportBonusCsv() {
-  const header = ["支給月", "社員番号", "氏名", "賞与額", "課税対象額", "賞与所得税", "健康・介護保険", "厚生年金保険", "子ども・子育て支援金", "社会保険合計", "雇用保険適用", "雇用保険", "控除合計", "差引支給額", "備考"];
-  const rows = bonuses.value.map((bonus) => [
-    bonus.period,
-    bonus.employee.employeeNo,
-    bonus.employee.name,
-    bonus.bonusAmount,
-    bonus.taxableIncome,
-    bonus.incomeTax,
-    bonus.healthInsurance,
-    bonus.pensionInsurance,
-    bonus.childCareSupport,
-    bonus.socialInsurance,
-    bonus.employmentInsuranceEnrolled ? "適用" : "対象外",
-    bonus.employmentInsurance,
-    bonus.totalDeduction,
-    bonus.netPay,
-    bonus.note || ""
-  ]);
-  const csv = "\ufeff" + [header, ...rows].map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(",")).join("\n");
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  link.download = `bonus-${period.value}.csv`;
-  link.click();
-  URL.revokeObjectURL(link.href);
+  return downloadStatementCsv(true);
 }
 
 function toggleSection(id: string) {
